@@ -1,5 +1,6 @@
 'use client'
 
+import { apiBase as apiOrigin, hosted } from '../../lib/hosting'
 import { useEffect, useState } from 'react'
 import { Activity, ArrowLeft, Database, Radio, Sparkles } from 'lucide-react'
 
@@ -15,13 +16,13 @@ const sections = [
 ] as const
 
 function apiBase() {
-    return (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:8000/api').replace(/\/$/, '')
+    return apiOrigin
 }
 
 function apiHeaders(json = false): Record<string, string> {
     const headers: Record<string, string> = {}
     if (json) headers['Content-Type'] = 'application/json'
-    if (process.env.NEXT_PUBLIC_OPSHUB_API_KEY) headers['X-API-Key'] = process.env.NEXT_PUBLIC_OPSHUB_API_KEY
+    if (!hosted && process.env.NEXT_PUBLIC_OPSHUB_API_KEY) headers['X-API-Key'] = process.env.NEXT_PUBLIC_OPSHUB_API_KEY
     return headers
 }
 
@@ -275,7 +276,7 @@ export default function SettingsPage() {
                                 {saving ? 'Saving…' : 'Save telemetry'}
                             </button>
 
-                            <div className="settings-input-card" style={{ marginTop: '8px' }}>
+                            {!hosted && <div className="settings-input-card" style={{ marginTop: '8px' }}>
                                 <span>Automatic remediation</span>
                                 <label className="settings-check">
                                     <input type="checkbox" checked={autoRemediate} onChange={(event) => setAutoRemediate(event.target.checked)} />
@@ -284,7 +285,7 @@ export default function SettingsPage() {
                                 <button className="refresh-button" type="button" disabled={saving} onClick={() => save({ auto_remediate: autoRemediate ? '1' : '0' })}>
                                     {saving ? 'Saving…' : 'Save remediation'}
                                 </button>
-                            </div>
+                            </div>}
                         </div>
                     )}
 
