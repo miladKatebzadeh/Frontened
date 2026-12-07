@@ -44,6 +44,8 @@ function PanelHeader({ eyebrow, title, icon: Icon, action }: { eyebrow: string; 
 
 
 interface TelemetryData {
+  all_available_metrics?: string[];
+  sources?: Record<string, { status: 'fresh' | 'stale' | 'unknown'; last_success: string | null }>;
   metrics: { system_health: string; active_containers: string; pipelines_today: string; telemetry_events: string };
   containers: string[][];
   builds: string[][];
@@ -75,7 +77,7 @@ function AnalyticsView({
     return <div className="empty-state" style={{ color: 'var(--orange)' }}>Error loading telemetry: {error}</div>
   }
 
-  const metrics = data?.metrics ?? { system_health: '0%', active_containers: '0', pipelines_today: '0', telemetry_events: '0 rows' }
+  const metrics = data?.metrics ?? { system_health: '—', active_containers: '—', pipelines_today: '0', telemetry_events: '0 rows' }
   const containers = data?.containers ?? []
   const builds = data?.builds ?? []
   const coreMetrics = data?.core_metrics ?? []
@@ -94,8 +96,8 @@ function AnalyticsView({
       {/* بخش کارت‌های بالایی داشبورد فیلتر کانتینرها بدون تغییر رندر می‌شود */}
       <div className="metric-grid">
         {[
-          ['System health', metrics.system_health, 'Based on active nodes', Gauge, 'green'],
-          ['Active containers', metrics.active_containers, 'Live operational fleet', Server, 'blue'],
+          ['Containers running', metrics.system_health, 'Share of the last observed fleet', Gauge, 'green'],
+          ['Active containers', metrics.active_containers, 'Running in the last fresh snapshot', Server, 'blue'],
           ['Tracked builds', metrics.pipelines_today, 'Jenkins builds stored', Network, 'orange'],
           ['Telemetry events', metrics.telemetry_events, 'Flushed rows in DB', Activity, 'purple']
         ].map(([label, value, hint, Icon, tone]) => {
@@ -112,18 +114,28 @@ function AnalyticsView({
       </div>
 
       {/* ستون‌های کانتینرها و جنکینز */}
+      <section className="panel">
+        <PanelHeader eyebrow="COLLECTOR" title="Source freshness" icon={Clock3} />
+        <dl className="incident-facts">
+          {Object.entries(data?.sources ?? {}).map(([name, source]) => (
+            <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>
+              {source.status} · {source.last_success ? new Date(source.last_success).toLocaleString() : 'No successful collection recorded'}
+            </dd></div>
+          ))}
+        </dl>
+      </section>
       <div className="data-columns">
         <section className="panel">
-          <PanelHeader eyebrow="DOCKER / LIVE TELEMETRY" title="Container fleet" icon={Server} action={<span className="live-pill"><StatusDot /> LIVE</span>} />
+          <PanelHeader eyebrow="DOCKER / TELEMETRY" title="Container fleet" icon={Server} action={<span className="muted">{data?.sources?.docker?.status ?? 'unknown'}</span>} />
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Container</th><th>Status</th><th>CPU</th><th>Memory</th></tr></thead>
+              <thead><tr><th>Container</th><th>Status</th><th>CPU</th><th>Memory</th><th>Healthcheck</th></tr></thead>
               <tbody>
                 {containers.map((row, idx) => (
                   <tr key={idx}>
                     <td><div className="table-name"><span className="mini-server"><Server size={13} /></span>{row[0]}</div></td>
-                    <td><span className="status-text"><StatusDot tone={row[1] === 'running' ? 'green' : 'red'} />{row[1]}</span></td>
-                    <td>{row[2]}</td><td>{row[3]}</td>
+                    <td><span className="status-text"><StatusDot tone={data?.sources?.docker?.status !== 'fresh' ? 'orange' : row[1] === 'running' ? 'green' : 'red'} />{row[1]}</span></td>
+                    <td>{row[2]}</td><td>{row[3]}</td><td>{row[4] ?? 'unknown'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -227,6 +239,7 @@ type IncidentSeverity = 'critical' | 'high' | 'medium' | 'low';
 type IncidentRecord = {
   id: number;
   fingerprint: string;
+  owner?: string;
   source: string;
   resource: string;
   title: string;
@@ -288,6 +301,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
   const [detailError, setDetailError] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMessage, setActionMessage] = useState('');
+  const [revision, setRevision] = useState(0);
   const [lastUpdated, setLastUpdated] = useState('');
 
   useEffect(() => {
@@ -299,7 +313,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
       else setRefreshing(true);
 
       const params = new URLSearchParams({ limit: '200' });
-      if (statusFilter && statusFilter !== 'active') params.set('status', statusFilter);
+      if (statusFilter) params.set('status', statusFilter);
       if (severityFilter) params.set('severity', severityFilter);
       if (sourceFilter) params.set('source', sourceFilter);
       if (appliedSearch) params.set('q', appliedSearch);
@@ -308,14 +322,14 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
         const response = await apiRequest<IncidentListResponse>(`/incidents/?${params.toString()}`);
         if (cancelled) return;
         const rows = Array.isArray(response.results) ? response.results : [];
-        const visibleRows = statusFilter === 'active' ? rows.filter((item) => item.status !== 'resolved') : rows;
-        setIncidents(visibleRows);
+
+        setIncidents(rows);
         setSummary(response.summary ?? { open: 0, acknowledged: 0, investigating: 0, resolved: 0, critical: 0 });
         setError('');
         setLastUpdated(new Date().toLocaleTimeString());
         setSelectedId((current) => {
-          if (current && visibleRows.some((item) => item.id === current)) return current;
-          return visibleRows[0]?.id ?? null;
+          if (current && rows.some((item) => item.id === current)) return current;
+          return rows[0]?.id ?? null;
         });
       } catch (requestError) {
         if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not load incidents.');
@@ -334,7 +348,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [statusFilter, severityFilter, sourceFilter, appliedSearch, refreshToken]);
+  }, [statusFilter, severityFilter, sourceFilter, appliedSearch, refreshToken, revision]);
 
   useEffect(() => {
     if (selectedId === null) {
@@ -364,34 +378,33 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [selectedId, refreshToken]);
+  }, [selectedId, refreshToken, revision]);
 
-  const updateIncidentStatus = async (nextStatus: 'acknowledged' | 'investigating') => {
-    if (!selectedId) return;
+  const [operatorToken, setOperatorToken] = useState('');
+  const [handoffNote, setHandoffNote] = useState('');
+  useEffect(() => { setHandoffNote(''); setActionMessage(''); }, [selectedId]);
+
+  const updateIncident = async (changes: { status?: IncidentStatus; take_ownership?: boolean; note?: string }) => {
+    if (!selectedId || detail?.id !== selectedId || !operatorToken.trim() || actionBusy) return;
+    const endpoint = new URL(API_BASE_URL, window.location.href);
+    if (endpoint.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
+      setActionMessage('Use an HTTPS API endpoint for your personal operator token.');
+      return;
+    }
     setActionBusy(true);
     setActionMessage('');
     try {
-      const previousStatus = detail?.status;
       const updated = await apiRequest<IncidentRecord>(`/incidents/${selectedId}/`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: nextStatus }),
+        headers: { Authorization: `Token ${operatorToken.trim()}` },
+        body: JSON.stringify(changes),
       });
       setDetail(updated);
-      setActionMessage(nextStatus === 'acknowledged' ? 'Incident acknowledged.' : 'Investigation started.');
-      setRefreshing(true);
-      setTimeout(() => setRefreshing(false), 500);
-      setIncidents((current) => current.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
-      setSummary((current) => {
-        const next = { ...current };
-        if (previousStatus === 'open') next.open = Math.max(0, next.open - 1);
-        if (previousStatus === 'acknowledged') next.acknowledged = Math.max(0, next.acknowledged - 1);
-        if (previousStatus === 'investigating') next.investigating = Math.max(0, next.investigating - 1);
-        if (updated.status === 'acknowledged') next.acknowledged += 1;
-        if (updated.status === 'investigating') next.investigating += 1;
-        return next;
-      });
-    } catch (requestError) {
-      setActionMessage(requestError instanceof Error ? requestError.message : 'Could not update incident status.');
+      if (changes.note) setHandoffNote('');
+      setActionMessage('Incident updated.');
+      setRevision((value) => value + 1);
+    } catch (error) {
+      setActionMessage(error instanceof Error ? error.message : 'Could not update incident.');
     } finally {
       setActionBusy(false);
     }
@@ -470,13 +483,14 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
                 <button
                   type="button"
                   key={incident.id}
+                  disabled={actionBusy}
                   className={`incident-row ${selectedId === incident.id ? 'selected' : ''}`}
                   onClick={() => { setSelectedId(incident.id); setActionMessage(''); }}
                 >
                   <span className={`incident-severity-mark severity-${incident.severity}`} />
                   <span className="incident-row-main">
                     <strong>{incident.title}</strong>
-                    <small>{incident.resource} · {incident.source.toUpperCase()} · {incident.occurrence_count} occurrence{incident.occurrence_count === 1 ? '' : 's'}</small>
+                    <small>{incident.resource}{typeof (incident.metadata.labels as Record<string, unknown> | undefined)?.instance === 'string' ? ' · ' + String((incident.metadata.labels as Record<string, unknown>).instance) : ''} · {incident.source.toUpperCase()} · {incident.occurrence_count} occurrence{incident.occurrence_count === 1 ? '' : 's'}</small>
                   </span>
                   <span className={`incident-badge severity-badge-${incident.severity}`}>{incident.severity}</span>
                   <span className={`incident-status status-badge-${incident.status}`}>{incident.status.replace('_', ' ')}</span>
@@ -494,7 +508,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
 
         <section className="panel incident-detail-panel">
           <PanelHeader eyebrow="INCIDENT CONTEXT" title="Investigation details" icon={AlertTriangle} />
-          {detailLoading && !detail ? (
+          {selectedId !== null && detail?.id !== selectedId && !detailError ? (
             <div className="empty-state">Loading incident details…</div>
           ) : detailError ? (
             <div className="empty-state incident-detail-error">{detailError}</div>
@@ -513,10 +527,24 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
                 <div><dt>Source</dt><dd>{detail.source}</dd></div>
                 <div><dt>First seen</dt><dd>{formatIncidentDate(detail.first_seen)}</dd></div>
                 <div><dt>Last seen</dt><dd>{formatIncidentDate(detail.last_seen)}</dd></div>
+                <div><dt>Owner</dt><dd>{detail.owner || 'Unassigned'}</dd></div>
+                {detail.metadata.labels != null && typeof detail.metadata.labels === 'object' ? (
+                  <div><dt>Alert labels</dt><dd>{Object.entries(detail.metadata.labels).map(([k, v]) => `${k}=${v}`).join(', ')}</dd></div>
+                ) : null}
                 <div><dt>Occurrences</dt><dd>{detail.occurrence_count}</dd></div>
                 <div><dt>Fingerprint</dt><dd title={detail.fingerprint}>{detail.fingerprint.slice(0, 12)}…</dd></div>
               </dl>
 
+              {detail.status !== 'resolved' && <div className="incident-actions">
+                <label>Personal operator token <input type="password" autoComplete="off" value={operatorToken}
+                  onChange={e => setOperatorToken(e.target.value)} /></label>
+                <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim()}
+                  onClick={() => updateIncident({ take_ownership: true })}>Take ownership</button>
+                <label>Shift handoff <textarea maxLength={2000} value={handoffNote}
+                  onChange={e => setHandoffNote(e.target.value)} /></label>
+                <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim() || !handoffNote.trim()}
+                  onClick={() => updateIncident({ note: handoffNote.trim() })}>Add note</button>
+              </div>}
               <div className="incident-actions">
                 {detail.status !== 'resolved' && (
                   <button type="button" className="incident-action-button primary incident-ai-button" disabled={actionBusy || detailLoading} onClick={() => onResolveWithAI(detail)}>
@@ -524,12 +552,12 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
                   </button>
                 )}
                 {detail.status === 'open' && (
-                  <button type="button" className="incident-action-button" disabled={actionBusy} onClick={() => updateIncidentStatus('acknowledged')}>
+                  <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim()} onClick={() => updateIncident({ status: 'acknowledged' })}>
                     <CheckCircle2 size={14} /> Acknowledge
                   </button>
                 )}
                 {(detail.status === 'open' || detail.status === 'acknowledged') && (
-                  <button type="button" className="incident-action-button primary" disabled={actionBusy} onClick={() => updateIncidentStatus('investigating')}>
+                  <button type="button" className="incident-action-button primary" disabled={actionBusy || !operatorToken.trim()} onClick={() => updateIncident({ status: 'investigating' })}>
                     <Activity size={14} /> Start investigation
                   </button>
                 )}
@@ -1152,7 +1180,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
         <PanelHeader eyebrow="NATURAL LANGUAGE OPS" title="AI Diagnostic Console" icon={MessageSquare} action={<button type="button" className="refresh-button" onClick={onNewChat}><MessageSquare size={14} /> New chat</button>} />
         {incident && (
           <div className="incident-chat-context" role="status">
-            <div><strong>Incident #{incident.id}: {incident.title}</strong><span>{incident.resource} · {incident.source.toUpperCase()} · {incident.severity.toUpperCase()}</span></div>
+            <div><strong>Incident #{incident.id}: {incident.title}</strong><span>{incident.resource}{typeof (incident.metadata.labels as Record<string, unknown> | undefined)?.instance === 'string' ? ' · ' + String((incident.metadata.labels as Record<string, unknown>).instance) : ''} · {incident.source.toUpperCase()} · {incident.severity.toUpperCase()}</span></div>
             <small>AI investigation · No infrastructure changes without explicit approval</small>
             <button
               type="button"
@@ -1470,9 +1498,9 @@ export default function Page() {
           <p>Observe every layer. Query any signal. Deploy intelligence into your runtime.</p>
         </div>
         <div className="hero-meta">
-          <div><span>HEALTH</span><strong>{telemetryData?.metrics.system_health ?? '—'}</strong></div>
-          <div><span>CONTAINERS</span><strong>{telemetryData?.metrics.active_containers ?? '—'}</strong></div>
-          <div><span>LAST SYNC</span><strong>{isSyncing ? 'Syncing...' : 'Just now'}</strong></div>
+          <div><span>CONTAINERS RUNNING</span><strong>{telemetryError ? '—' : telemetryData?.metrics.system_health ?? '—'}</strong></div>
+          <div><span>CONTAINERS</span><strong>{telemetryError ? '—' : telemetryData?.metrics.active_containers ?? '—'}</strong></div>
+          <div><span>DOCKER DATA</span><strong>{telemetryError ? 'Unavailable' : telemetryData?.sources?.docker?.status ?? 'unknown'}</strong></div>
         </div>
       </section>
 
