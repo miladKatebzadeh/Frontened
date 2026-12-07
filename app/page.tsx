@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:8000/api').replace(/\/$/, '')
+import { apiBase as API_BASE_URL, hosted } from '../lib/hosting'
+import { useWorkspace } from './WorkspaceGate'
 
 function apiHeaders(extra?: HeadersInit, json = true): HeadersInit {
   const headers: Record<string, string> = {}
   if (json) headers['Content-Type'] = 'application/json'
   const apiKey = process.env.NEXT_PUBLIC_OPSHUB_API_KEY
-  if (apiKey) headers['X-API-Key'] = apiKey
+  if (!hosted && apiKey) headers['X-API-Key'] = apiKey
   return { ...headers, ...(extra as Record<string, string> | undefined) }
 }
 
@@ -385,7 +386,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
   useEffect(() => { setHandoffNote(''); setActionMessage(''); }, [selectedId]);
 
   const updateIncident = async (changes: { status?: IncidentStatus; take_ownership?: boolean; note?: string }) => {
-    if (!selectedId || detail?.id !== selectedId || !operatorToken.trim() || actionBusy) return;
+    if (!selectedId || detail?.id !== selectedId || (!hosted && !operatorToken.trim()) || actionBusy) return;
     const endpoint = new URL(API_BASE_URL, window.location.href);
     if (endpoint.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
       setActionMessage('Use an HTTPS API endpoint for your personal operator token.');
@@ -396,7 +397,7 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
     try {
       const updated = await apiRequest<IncidentRecord>(`/incidents/${selectedId}/`, {
         method: 'PATCH',
-        headers: { Authorization: `Token ${operatorToken.trim()}` },
+        headers: hosted ? {} : { Authorization: `Token ${operatorToken.trim()}` },
         body: JSON.stringify(changes),
       });
       setDetail(updated);
@@ -536,28 +537,28 @@ function IncidentView({ refreshToken, onResolveWithAI }: { refreshToken: number;
               </dl>
 
               {detail.status !== 'resolved' && <div className="incident-actions">
-                <label>Personal operator token <input type="password" autoComplete="off" value={operatorToken}
-                  onChange={e => setOperatorToken(e.target.value)} /></label>
-                <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim()}
+                {!hosted && <label>Personal operator token <input type="password" autoComplete="off" value={operatorToken}
+                  onChange={e => setOperatorToken(e.target.value)} /></label>}
+                <button type="button" className="incident-action-button" disabled={actionBusy || (!hosted && !operatorToken.trim())}
                   onClick={() => updateIncident({ take_ownership: true })}>Take ownership</button>
                 <label>Shift handoff <textarea maxLength={2000} value={handoffNote}
                   onChange={e => setHandoffNote(e.target.value)} /></label>
-                <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim() || !handoffNote.trim()}
+                <button type="button" className="incident-action-button" disabled={actionBusy || (!hosted && !operatorToken.trim()) || !handoffNote.trim()}
                   onClick={() => updateIncident({ note: handoffNote.trim() })}>Add note</button>
               </div>}
               <div className="incident-actions">
                 {detail.status !== 'resolved' && (
                   <button type="button" className="incident-action-button primary incident-ai-button" disabled={actionBusy || detailLoading} onClick={() => onResolveWithAI(detail)}>
-                    <Sparkles size={14} /> Resolve with AI
+                    <Sparkles size={14} /> Investigate with AI
                   </button>
                 )}
                 {detail.status === 'open' && (
-                  <button type="button" className="incident-action-button" disabled={actionBusy || !operatorToken.trim()} onClick={() => updateIncident({ status: 'acknowledged' })}>
+                  <button type="button" className="incident-action-button" disabled={actionBusy || (!hosted && !operatorToken.trim())} onClick={() => updateIncident({ status: 'acknowledged' })}>
                     <CheckCircle2 size={14} /> Acknowledge
                   </button>
                 )}
                 {(detail.status === 'open' || detail.status === 'acknowledged') && (
-                  <button type="button" className="incident-action-button primary" disabled={actionBusy || !operatorToken.trim()} onClick={() => updateIncident({ status: 'investigating' })}>
+                  <button type="button" className="incident-action-button primary" disabled={actionBusy || (!hosted && !operatorToken.trim())} onClick={() => updateIncident({ status: 'investigating' })}>
                     <Activity size={14} /> Start investigation
                   </button>
                 )}
@@ -655,7 +656,7 @@ function KnowledgeView() {
     setUploading(true)
 
     try {
-      const baseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:8000/api').replace(/\/$/, '')
+      const baseUrl = API_BASE_URL
 
       if (editingDocId) {
         const payload = {
@@ -1014,7 +1015,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
 
   const fetchTools = () => { apiRequest<DynamicTool[]>('/mcp/tools/').then((rows) => setTools(Array.isArray(rows) ? rows : [])).catch(() => undefined) }
 
-  useEffect(() => { fetchTools() }, [])
+  useEffect(() => { if (!hosted) fetchTools() }, [])
 
   const removeTool = async (tool: DynamicTool) => {
     if (!window.confirm(`Remove ${tool.name} from the MCP runtime?`)) return;
@@ -1131,12 +1132,12 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
     <div className="lab-grid">
       {/* 🌟 بخش چت کاملاً در بالای صفحه و تمام‌عرض */}
       <section className="panel console-panel">
-        <PanelHeader eyebrow="NATURAL LANGUAGE OPS" title="AI Diagnostic Console" icon={MessageSquare} action={<button type="button" className="refresh-button" onClick={onNewChat}><MessageSquare size={14} /> New chat</button>} />
+        <PanelHeader eyebrow="NATURAL LANGUAGE OPS" title="AI Diagnostic Console" icon={MessageSquare} action={!hosted && <button type="button" className="refresh-button" onClick={onNewChat}><MessageSquare size={14} /> New chat</button>} />
         {incident && (
           <div className="incident-chat-context" role="status">
             <div><strong>Incident #{incident.id}: {incident.title}</strong><span>{incident.resource}{typeof (incident.metadata.labels as Record<string, unknown> | undefined)?.instance === 'string' ? ' · ' + String((incident.metadata.labels as Record<string, unknown>).instance) : ''} · {incident.source.toUpperCase()} · {incident.severity.toUpperCase()}</span></div>
             <small>AI investigation · No infrastructure changes without explicit approval</small>
-            <button
+            {!hosted && <button
               type="button"
               className="incident-remediate-button"
               disabled={aiLoading || messages.length < 3 || messages[messages.length - 1]?.engineStatus !== 'ok' || messages.some((item) => item.action?.resolved)}
@@ -1147,7 +1148,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
               }}
             >
               <Zap size={13} /> Approve remediation
-            </button>
+            </button>}
           </div>
         )}
         <div className="chat-toolbar">
@@ -1252,7 +1253,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
             return (
               <div className="chat-message assistant" key={index}>
                 <div className="message-avatar"><Sparkles size={13} /></div>
-                <div className="message-body"><p>{message.text || message.reply}</p></div>
+                <div className="message-body"><p>{message.text}</p></div>
               </div>
             )
           }
@@ -1269,7 +1270,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
       </section>
 
       {/* 🌟 بخش ابزارساز MCP کاملاً در زیر چت‌باکس */}
-      <section className="panel tool-panel">
+      {!hosted && <section className="panel tool-panel">
         <PanelHeader eyebrow="RUNTIME EXTENSION LAYER" title="Dynamic MCP Tool Creator" icon={Code2} action={<span className="compile-status"><CircleDot size={12} /> READY</span>} />
         <div className="field-grid">
           <label><span>Tool Name</span><input value={toolName} onChange={(e) => setToolName(e.target.value)} placeholder="restart_container" /></label>
@@ -1311,7 +1312,7 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
             </div>
           ))}
         </div>
-      </section>
+      </section>}
 
       {toast && <div className="toast"><CheckCircle2 size={15} />{toast}</div>}
     </div>
@@ -1320,7 +1321,9 @@ function LabView({ incident, onNewChat }: { incident: IncidentRecord | null; onN
 
 
 export default function Page() {
-  const [activeTab, setActiveTab] = useState<TabId>('analytics');
+  const workspace = useWorkspace();
+  const metricsKey = hosted ? `opshub_metrics_${workspace}` : 'opshub_filtered_metrics';
+  const [activeTab, setActiveTab] = useState<TabId>(hosted ? 'incidents' : 'analytics');
   const [telemetryData, setTelemetryData] = useState<TelemetryData | null>(null);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [telemetryLoading, setTelemetryLoading] = useState(true);
@@ -1346,23 +1349,18 @@ export default function Page() {
   }, [activeTab]);
 
   // 🌟 ۱. استیت‌های جدید برای مدیریت پنل گرافیکی تنظیمات سیستم
-  const [showSettingsPanel, setShowSettingsPanel] = useState(false);
-  const [ollamaHost, setOllamaHost] = useState('http://localhost:11434');
-  const [ollamaModel, setOllamaModel] = useState('qwen2.5-coder:7b');
-  const [settingsSaving, setSettingsSaving] = useState(false);
-
   // لود اولیه فیلتر متریک‌ها از LocalStorage
   const [selectedMetrics, setSelectedMetrics] = useState<string[]>(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('opshub_filtered_metrics');
+      const saved = localStorage.getItem(metricsKey);
       return saved ? JSON.parse(saved) : ['node_cpu_seconds_total', 'node_memory_MemAvailable_bytes', 'node_filesystem_free_bytes', 'node_network_receive_bytes_total'];
     }
     return [];
   });
 
   useEffect(() => {
-    localStorage.setItem('opshub_filtered_metrics', JSON.stringify(selectedMetrics));
-  }, [selectedMetrics]);
+    localStorage.setItem(metricsKey, JSON.stringify(selectedMetrics));
+  }, [selectedMetrics, metricsKey]);
 
   const fetchTelemetry = async (showSyncIndicator = false) => {
     if (showSyncIndicator) setIsSyncing(true);
@@ -1385,31 +1383,9 @@ export default function Page() {
     fetchTelemetry();
     const interval = setInterval(() => fetchTelemetry(false), 15000);
     return () => clearInterval(interval);
-  }, [selectedMetrics]);
+  }, [selectedMetrics, metricsKey]);
 
   // 🌟 ۲. متد ذخیره پویای کانفیگ‌ها در دیتابیس جنگو
-  const handleSaveClusterSettings = async () => {
-    setSettingsSaving(true);
-    try {
-      const baseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:8000/api').replace(/\/$/, '');
-      const response = await fetch(`${baseUrl}/mcp/settings/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ollama_host: ollamaHost, ollama_model: ollamaModel })
-      });
-      if (response.ok) {
-        setShowSettingsPanel(false);
-        alert('Cluster system configurations synchronized successfully! 🎉');
-      } else {
-        alert('Failed to save settings to Postgres.');
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setSettingsSaving(false);
-    }
-  };
-
   const ActiveIcon = tabs.find((tab) => tab.id === activeTab)?.icon ?? Activity;
 
   return (
@@ -1439,7 +1415,7 @@ export default function Page() {
 
 
 
-          <div className="avatar">MK</div>
+          {!hosted && <div className="avatar">MK</div>}
         </div>
       </header>
 
@@ -1459,7 +1435,7 @@ export default function Page() {
       </section>
 
       <nav className="tabs" aria-label="Dashboard views">
-        {tabs.map((tab) => {
+        {tabs.filter(tab => !hosted || tab.id !== 'lab' || incidentForChat).map((tab) => {
           const Icon = tab.icon;
           return (
             <button key={tab.id} className={activeTab === tab.id ? 'active' : ''} onClick={() => setActiveTab(tab.id)}>
@@ -1502,52 +1478,7 @@ export default function Page() {
           </div>
         )}
 
-        {activeTab === 'settings' && (
-          <div className="settings-page-wrapper">
-            <div className="settings-page-header">
-              <Settings2 size={20} style={{ color: 'var(--blue)' }} />
-              <h1>Cluster System Environment</h1>
-            </div>
 
-            <div className="settings-form-group">
-              <div className="settings-input-card">
-                <span>OLLAMA EDGE NODE HOST</span>
-                <input
-                  value={ollamaHost}
-                  onChange={(e) => setOllamaHost(e.target.value)}
-                  placeholder="http://localhost:11434"
-                />
-              </div>
-
-              <div className="settings-input-card">
-                <span>TARGET LLM MODEL</span>
-                <input
-                  value={ollamaModel}
-                  onChange={(e) => setOllamaModel(e.target.value)}
-                  placeholder="qwen2.5-coder:7b"
-                />
-              </div>
-
-              <div className="settings-action-row">
-                <button
-                  onClick={handleSaveClusterSettings}
-                  disabled={settingsSaving}
-                  className="compile-button"
-                  style={{ flex: 1, margin: 0, height: '40px', background: 'var(--blue)', color: '#fff' }}
-                >
-                  {settingsSaving ? 'Syncing Environment...' : 'Apply & Verify Configs'}
-                </button>
-                <button
-                  onClick={() => setActiveTab('analytics')}
-                  className="refresh-button"
-                  style={{ height: '40px', padding: '0 20px' }}
-                >
-                  Back to Panel
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       </div>
     </main>

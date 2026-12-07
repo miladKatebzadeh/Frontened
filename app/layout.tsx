@@ -1,6 +1,7 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
+import { WorkspaceGate } from './WorkspaceGate'
 
 export const metadata: Metadata = {
   title: 'Revive — AIOps Control Plane',
@@ -41,7 +42,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="antialiased">
-        {children}
+        <WorkspaceGate>{children}</WorkspaceGate>
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
